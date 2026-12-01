@@ -1,8 +1,9 @@
-# Exploratory Data Auditing — pinned to the interpreter used to produce the
-# cleaning.ipynb pinned headline numbers (Python 3.12, pandas 3.x).
+# Exploratory Data Auditing — the cleaning.ipynb pinned headline numbers were
+# produced with Python 3.13 and pandas 3.1 (also verified on pandas 3.0).
 pandas>=2.2
 numpy>=1.26
 scipy>=1.11
+statsmodels>=0.14
 matplotlib>=3.8
 seaborn>=0.13
 networkx>=3.2

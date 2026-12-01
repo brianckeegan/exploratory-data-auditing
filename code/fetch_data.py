@@ -2,42 +2,49 @@
 """
 Retrieve the quarterly U.S. House Statement of Disbursements source files.
 
-The raw files (~1 GB) are intentionally NOT committed to the repository (see
-.gitignore); only the cleaned product `all_disbursements.csv` is tracked, via
-Git LFS, and a small tracked index `data/SOURCE_MANIFEST.csv` records exactly
-which source files the archive contains. This script is the reproducibility
-bridge: it documents the canonical source, discovers/pulls every available
-quarterly file into ./data/, and (re)writes the manifest.
+The raw files (~1.2 GB) are intentionally NOT committed to the repository (see
+.gitignore); `cleaning.ipynb` reads them from `data/` and writes the cleaned
+product `data/all_disbursements.csv`. A small tracked index,
+`data/SOURCE_MANIFEST.csv`, records the files (size, SHA-256) the pinned
+numbers were produced from. This script is the reproducibility bridge: it
+documents the sources, downloads every quarter `cleaning.ipynb` expects into
+`data/`, and (re)writes the manifest.
 
-Canonical primary source
-    U.S. House of Representatives — Statement of Disbursements
-    https://www.house.gov/the-house-explained/open-government/statement-of-disbursements
-    https://www.house.gov/the-house-explained/open-government/statement-of-disbursements/archive
-Secondary mirror
-    ProPublica — House Office Expenditures
-    https://projects.propublica.org/represent/expenditures
+Sources (as of December 2026)
+    2010Q1-2022Q4  The per-quarter "detail" CSVs that carry BIOGUIDE_ID. house.gov
+                   no longer serves these; the canonical copies are ProPublica's
+                   mirror (the files the original analysis used):
+                   https://projects.propublica.org/congress/assets/staffers/YYYYQ#-house-disburse-detail.csv
+    2023Q1 onward  The House's quarterly "SOD DETAIL GRID" CSV, discovered by
+                   scraping the Statement of Disbursements landing and archive pages:
+                   https://www.house.gov/the-house-explained/open-government/statement-of-disbursements
+                   https://www.house.gov/the-house-explained/open-government/statement-of-disbursements/archive
 
-The House has used several filename conventions over time
-(`YYYYQ#-house-disburse-detail[ only].csv/.xlsx`, and more recently
-`MON-MON-YYYY-SOD-DETAIL-GRID-FINAL.csv`). `--discover` scrapes the public
-pages, normalizes each detail file to the repo convention
-`YYYYQ#-house-disburse-detail[ only].csv`, and downloads anything missing.
+Local filename convention (what cleaning.ipynb globs)
+    YYYYQ#-house-disburse-detail.csv        2010Q1-2022Q4 (mirror)
+    YYYYQ#-house-disburse-detail only.csv   2023Q1 onward (house.gov grid)
+    (2025Q1-Q2 were also once issued as `details only.xlsx`; either form works.)
+
+house.gov's grid filenames are irregular -- `JAN-MAR-2022-SOD-DETAIL-GRID-FINAL.csv`,
+`APRIL-JUNE%202026%20SOD%20DETAIL%20GRID-FINAL.csv`,
+`JULY-SEPTEMBER_2024_SOD_DETAIL_GRID-FINAL.csv`, files under `/2026-08/grids/` --
+so the quarter is parsed from the file's *basename* (the publish directory's
+year can differ from the data year: Oct-Dec 2025 was published in 2026-02/).
 
 Usage
-    python scripts/fetch_data.py                 # download the known set
-    python scripts/fetch_data.py --discover      # scrape pages for new data
-    python scripts/fetch_data.py --verify        # only report presence
-    python scripts/fetch_data.py --manifest      # (re)write SOURCE_MANIFEST
-    HOUSE_DISBURSE_BASE_URL=... python scripts/fetch_data.py
+    python code/fetch_data.py                 # download every expected quarter
+    python code/fetch_data.py --discover      # also pull grid quarters newer than PINNED_END
+    python code/fetch_data.py --verify        # only report presence
+    python code/fetch_data.py --manifest      # (re)write SOURCE_MANIFEST from disk
 """
 from __future__ import annotations
 
 import argparse
 import csv
 import hashlib
-import os
 import re
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -45,150 +52,190 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 MANIFEST = DATA_DIR / "SOURCE_MANIFEST.csv"
 
-SOD_PAGES = [
-    "https://www.house.gov/the-house-explained/open-government/statement-of-disbursements",
-    "https://www.house.gov/the-house-explained/open-government/statement-of-disbursements/archive",
-]
-HOST = "https://www.house.gov"
-BASE_URL = os.environ.get("HOUSE_DISBURSE_BASE_URL",
-                          "https://disbursements.house.gov/data/")
-UA = {"User-Agent": "Mozilla/5.0 (compatible; sod-archive-bot/1.0)"}
+# Last quarter pinned in cleaning.ipynb (its END_QUARTER). Keep the two in sync.
+PINNED_END = "2026Q3"
+FIRST_QUARTER = "2010Q1"
+FIRST_GRID_QUARTER = "2023Q1"       # quarters from here on come from the house.gov grid
 
-_MONTHS_Q = {("JAN", "MAR"): 1, ("APR", "JUN"): 2,
-             ("JUL", "SEP"): 3, ("OCT", "DEC"): 4}
+MIRROR_URL = "https://projects.propublica.org/congress/assets/staffers/{name}"
+HOST = "https://www.house.gov"
+SOD_PAGES = [
+    f"{HOST}/the-house-explained/open-government/statement-of-disbursements",
+    f"{HOST}/the-house-explained/open-government/statement-of-disbursements/archive",
+]
+# A generic client name; no personal contact details are sent to the servers.
+UA = {"User-Agent": "Mozilla/5.0 (compatible; sod-archive-fetch/2.0)"}
+
+_MONTH_Q = {"JAN": 1, "FEB": 1, "MAR": 1, "APR": 2, "MAY": 2, "JUN": 2,
+            "JUL": 3, "AUG": 3, "SEP": 3, "OCT": 4, "NOV": 4, "DEC": 4}
+
+
+# ── Filenames and quarters ──────────────────────────────────────────────────
+def quarters(first: str, last: str) -> list[str]:
+    """All `YYYYQn` keys from `first` to `last` inclusive."""
+    out = []
+    for year in range(int(first[:4]), int(last[:4]) + 1):
+        for q in range(1, 5):
+            key = f"{year}Q{q}"
+            if first <= key <= last:
+                out.append(key)
+    return out
+
+
+def local_name(quarter: str) -> str:
+    """The filename cleaning.ipynb expects for a quarter."""
+    suffix = " only" if quarter >= FIRST_GRID_QUARTER else ""
+    return f"{quarter}-house-disburse-detail{suffix}.csv"
 
 
 def expected_files() -> list[str]:
-    """The known/pinned source set (2010Q1..2024Q4 csv + 2025Q1/Q2 xlsx)."""
-    names = []
-    for year in range(2010, 2025):
-        for q in range(1, 5):
-            suffix = " only" if year >= 2023 else ""
-            names.append(f"{year}Q{q}-house-disburse-detail{suffix}.csv")
-    names.append("2025Q1-house-disburse-details only.xlsx")
-    names.append("2025Q2-house-disburse-details only.xlsx")
-    return names
+    """The pinned source set: FIRST_QUARTER..PINNED_END, one detail file each."""
+    return [local_name(q) for q in quarters(FIRST_QUARTER, PINNED_END)]
 
 
-def _repo_name(year: int, q: int) -> str:
-    suffix = " only" if year >= 2023 else ""
-    return f"{year}Q{q}-house-disburse-detail{suffix}.csv"
+def quarter_from_filename(href: str) -> str | None:
+    """Map a house.gov grid URL to `YYYYQn` using its basename only.
 
-
-def _period_from_href(href: str) -> tuple[int, int] | None:
-    """Map a House detail-file URL to (year, quarter), or None."""
-    m = re.search(r"(20\d\d)Q([1-4])", href)
+    Handles `2020q3`-style keys and month-range names (`JAN-MAR-2022`,
+    `APRIL-JUNE 2026`, `JULY-SEPTEMBER_2024`, `OCT-DEC 2016`); the first month
+    token names the quarter.
+    """
+    name = urllib.parse.unquote(href.split("?")[0]).rsplit("/", 1)[-1].upper()
+    m = re.search(r"(20\d\d)Q([1-4])", name)
     if m:
-        return int(m.group(1)), int(m.group(2))
-    # MON-MON-YYYY-SOD-DETAIL-GRID...
-    m = re.search(r"([A-Z]{3})-([A-Z]{3})-(20\d\d)", href.upper())
-    if m and (m.group(1), m.group(2)) in _MONTHS_Q:
-        return int(m.group(3)), _MONTHS_Q[(m.group(1), m.group(2))]
+        return f"{m.group(1)}Q{m.group(2)}"
+    year = re.search(r"(20\d\d)", name)
+    month = re.search(r"(?<![A-Z])(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)", name)
+    if year and month:
+        return f"{year.group(1)}Q{_MONTH_Q[month.group(1)]}"
     return None
 
 
-def discover() -> dict[str, str]:
-    """Scrape the SoD pages -> {repo_filename: absolute_url} for detail files."""
+# ── Network helpers ─────────────────────────────────────────────────────────
+def _get(url: str, timeout: int = 180) -> tuple[bytes, str]:
+    """GET a URL; return (body, content-type)."""
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(), r.headers.get("Content-Type", "")
+
+
+def discover_grid() -> dict[str, str]:
+    """Scrape the SoD pages -> {quarter: absolute URL} for grid DETAIL CSVs."""
     found: dict[str, str] = {}
     for page in SOD_PAGES:
         try:
-            req = urllib.request.Request(page, headers=UA)
-            html = urllib.request.urlopen(req, timeout=60).read().decode(
-                "utf-8", "ignore")
-        except Exception as exc:  # noqa: BLE001
+            html = _get(page, timeout=60)[0].decode("utf-8", "ignore")
+        except Exception as exc:  # noqa: BLE001 - one unreachable page is not fatal
             print(f"  !! could not read {page}: {exc}")
             continue
+        # Each href is a candidate; keep only DETAIL grid CSV/XLSX files (the
+        # SUMMARY grids and the PDF volumes sit alongside them).
         for href in re.findall(r'href=["\']([^"\']+)["\']', html):
-            low = href.lower()
-            is_detail = ("sod-detail" in low or "disburse-detail" in low
-                         or re.search(r"20\d\dq[1-4]", low))
-            if not (is_detail and low.split("?")[0].endswith(
-                    (".csv", ".xlsx"))):
+            base = urllib.parse.unquote(href.split("?")[0]).rsplit("/", 1)[-1].upper()
+            if not base.endswith((".CSV", ".XLSX")) or "DETAIL" not in base:
                 continue
-            url = href if href.startswith("http") else HOST + href
-            period = _period_from_href(href)
-            name = (_repo_name(*period) if period
-                    else os.path.basename(href.split("?")[0]))
-            found.setdefault(name, url)
+            quarter = quarter_from_filename(href)
+            if quarter:
+                found.setdefault(quarter, href if href.startswith("http") else HOST + href)
     return found
 
 
 def _download(url: str, dest: Path) -> bool:
+    """Download to `dest`, refusing HTML (a redirect to a landing page)."""
     try:
-        req = urllib.request.Request(url, headers=UA)
-        with urllib.request.urlopen(req, timeout=180) as r, \
-                open(dest, "wb") as fh:
-            fh.write(r.read())
-        return True
-    except Exception as exc:  # noqa: BLE001
+        body, ctype = _get(url)
+    except Exception as exc:  # noqa: BLE001 - report and continue with the rest
         print(f"  !! failed {url} ({exc})")
-        if dest.exists():
-            dest.unlink()
         return False
+    if "html" in ctype.lower() or body.lstrip()[:1] == b"<":
+        print(f"  !! {url} returned HTML, not a data file; skipped")
+        return False
+    dest.write_bytes(body)
+    return True
 
 
-def download(use_discovery: bool) -> list[str]:
+# ── Commands ────────────────────────────────────────────────────────────────
+def download(include_newer: bool) -> list[str]:
+    """Fetch every missing expected file (plus newer grid quarters if asked)."""
     DATA_DIR.mkdir(exist_ok=True)
-    added: list[str] = []
+    grid = discover_grid()
+    print(f"house.gov: {len(grid)} grid detail quarters "
+          f"({min(grid) if grid else '-'}..{max(grid) if grid else '-'})")
+
     targets: dict[str, str] = {}
-    if use_discovery:
-        targets = discover()
-        print(f"discovered {len(targets)} detail files on house.gov")
-    else:
-        for name in expected_files():
-            targets[name] = (BASE_URL.rstrip("/") + "/"
-                             + urllib.request.quote(name))
-    for name, url in sorted(targets.items()):
-        dest = DATA_DIR / name
-        if dest.exists():
-            continue
-        print(f"downloading {name}")
-        if _download(url, dest):
-            added.append(name)
+    for quarter in quarters(FIRST_QUARTER, PINNED_END):
+        if quarter < FIRST_GRID_QUARTER:
+            targets[quarter] = MIRROR_URL.format(name=local_name(quarter))
+        elif quarter in grid:
+            targets[quarter] = grid[quarter]
         else:
-            print(f"  -> retrieve manually from {SOD_PAGES[0]}")
+            print(f"  !! {quarter}: no grid detail file found on house.gov")
+    if include_newer:
+        targets.update({q: u for q, u in grid.items() if q > PINNED_END})
+
+    added: list[str] = []
+    # One file per quarter; skip anything already on disk (including the legacy
+    # 2025Q1-Q2 XLSX, which cleaning.ipynb accepts in place of the CSV).
+    for quarter, url in sorted(targets.items()):
+        dest = DATA_DIR / local_name(quarter)
+        if dest.exists() or list(DATA_DIR.glob(f"{quarter}-house-disburse-detail*.xlsx")):
+            continue
+        print(f"downloading {dest.name}")
+        if _download(url, dest):
+            added.append(dest.name)
     return added
 
 
 def write_manifest() -> None:
+    """Index every source file in data/ (filename, size, SHA-256).
+
+    Rows for files no longer on disk are kept, so the manifest stays a record
+    of what the pinned numbers were produced from.
+    """
     DATA_DIR.mkdir(exist_ok=True)
-    rows = []
-    for p in sorted(DATA_DIR.glob("*.csv")) + sorted(DATA_DIR.glob("*.xlsx")):
-        if p.name == MANIFEST.name:
+    rows: dict[str, tuple[str, int, str]] = {}
+    if MANIFEST.exists():
+        with open(MANIFEST, newline="") as fh:
+            for r in csv.DictReader(fh):
+                rows[r["filename"]] = (r["filename"], int(r["size_bytes"]), r["sha256"])
+    for p in sorted(DATA_DIR.glob("*-house-disburse-detail*")):
+        if p.suffix not in (".csv", ".xlsx"):
             continue
         h = hashlib.sha256()
         with open(p, "rb") as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
-        rows.append((p.name, p.stat().st_size, h.hexdigest()))
+        rows[p.name] = (p.name, p.stat().st_size, h.hexdigest())
     with open(MANIFEST, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["filename", "size_bytes", "sha256"])
-        w.writerows(rows)
+        w.writerows(rows[k] for k in sorted(rows))
     print(f"wrote {MANIFEST} ({len(rows)} source files indexed)")
 
 
 def verify() -> bool:
+    """Report which expected quarters are present and which newer ones exist."""
     DATA_DIR.mkdir(exist_ok=True)
-    present = [n for n in expected_files() if (DATA_DIR / n).exists()]
-    missing = [n for n in expected_files() if not (DATA_DIR / n).exists()]
-    extra = sorted(
-        p.name for p in DATA_DIR.glob("*")
-        if p.suffix in (".csv", ".xlsx") and p.name != MANIFEST.name
-        and p.name not in expected_files())
+    have = {m.group(1) for p in DATA_DIR.iterdir()
+            if (m := re.match(r"(\d{4}Q\d)-house-disburse-detail", p.name))}
+    expected = quarters(FIRST_QUARTER, PINNED_END)
+    missing = [q for q in expected if q not in have]
+    newer = sorted(q for q in have if q > PINNED_END)
     print(f"data dir : {DATA_DIR}")
-    print(f"pinned   : {len(present)}/{len(expected_files())} present")
+    print(f"pinned   : {len(expected) - len(missing)}/{len(expected)} quarters present "
+          f"({FIRST_QUARTER}..{PINNED_END})")
     if missing:
         print(f"missing  : {missing}")
-    if extra:
-        print(f"newly available (not yet pinned in cleaning.ipynb): {extra}")
+    if newer:
+        print(f"newer than END_QUARTER in cleaning.ipynb (not yet pinned): {newer}")
     return not missing
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--discover", action="store_true",
-                    help="scrape house.gov for new/updated detail files")
+                    help="also download grid quarters newer than PINNED_END")
     ap.add_argument("--verify", action="store_true",
                     help="only report which expected files are present")
     ap.add_argument("--manifest", action="store_true",
@@ -199,12 +246,10 @@ def main() -> int:
         write_manifest()
         return 0
     if not args.verify:
-        added = download(use_discovery=args.discover)
-        print(f"added {len(added)} file(s): {added}" if added
-              else "no new files")
+        added = download(include_newer=args.discover)
+        print(f"added {len(added)} file(s): {added}" if added else "no new files")
         write_manifest()
-    ok = verify()
-    return 0 if ok else 1
+    return 0 if verify() else 1
 
 
 if __name__ == "__main__":

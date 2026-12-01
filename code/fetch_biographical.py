@@ -5,7 +5,8 @@ cleaned disbursements with. Per the project's notebook discipline these network
 pulls live in a script, not in the notebook, so `analysis.ipynb` runs from
 local cached files and stays reproducible offline.
 
-Outputs (written to the repository root, all .gitignored):
+Outputs (written to data/, where cleaning.ipynb and analysis_v4.ipynb read
+them; all .gitignored):
 
   propublica_members.csv      member roster: id, gender, party, first_name,
                               last_name. Built from the canonical
@@ -26,9 +27,9 @@ Canonical sources
   House Clerk MemberData (snapshotted): https://clerk.house.gov/xml/lists/
 
 Usage
-    python scripts/fetch_biographical.py            # fetch all (skip existing)
-    python scripts/fetch_biographical.py --force    # re-fetch everything
-    python scripts/fetch_biographical.py --skip-wayback
+    python code/fetch_biographical.py            # fetch all (skip existing)
+    python code/fetch_biographical.py --force    # re-fetch everything
+    python code/fetch_biographical.py --skip-wayback
 """
 from __future__ import annotations
 
@@ -39,6 +40,8 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
+# Both notebooks read their enrichment inputs from data/ (gitignored).
+DATA_DIR = ROOT / "data"
 
 LEG_HIST = "https://unitedstates.github.io/congress-legislators/legislators-historical.csv"
 LEG_CURR = "https://unitedstates.github.io/congress-legislators/legislators-current.csv"
@@ -48,17 +51,19 @@ CENSUS_CENPOP = ("https://www2.census.gov/geo/docs/reference/cenpop2020/"
 
 
 def _write(df: pd.DataFrame, name: str) -> None:
-    out = ROOT / name
+    DATA_DIR.mkdir(exist_ok=True)
+    out = DATA_DIR / name
     df.to_csv(out, index=False, encoding="utf8")
     print(f"wrote {out}  ({len(df):,} rows)")
 
 
 def fetch_legislators(force: bool) -> None:
-    hist_path = ROOT / "legislators-historical.csv"
-    pp_path = ROOT / "propublica_members.csv"
+    hist_path = DATA_DIR / "legislators-historical.csv"
+    pp_path = DATA_DIR / "propublica_members.csv"
     if pp_path.exists() and hist_path.exists() and not force:
         print("legislators: cached, skipping")
         return
+    DATA_DIR.mkdir(exist_ok=True)
     hist = pd.read_csv(LEG_HIST, dtype=str)
     curr = pd.read_csv(LEG_CURR, dtype=str)
     hist.to_csv(hist_path, index=False, encoding="utf8")
@@ -75,11 +80,12 @@ def fetch_legislators(force: bool) -> None:
 
 
 def fetch_census(force: bool) -> None:
-    s_path = ROOT / "census_state.txt"
-    c_path = ROOT / "census_cenpop2020.csv"
+    s_path = DATA_DIR / "census_state.txt"
+    c_path = DATA_DIR / "census_cenpop2020.csv"
     if s_path.exists() and c_path.exists() and not force:
         print("census: cached, skipping")
         return
+    DATA_DIR.mkdir(exist_ok=True)
     pd.read_csv(CENSUS_STATE, sep="|", dtype=str).to_csv(
         s_path, sep="|", index=False)
     print(f"wrote {s_path}")
@@ -88,7 +94,7 @@ def fetch_census(force: bool) -> None:
 
 
 def fetch_member_data(force: bool) -> None:
-    out = ROOT / "member_data_2015_2023.csv"
+    out = DATA_DIR / "member_data_2015_2023.csv"
     if out.exists() and not force:
         print("member_data: cached, skipping")
         return
