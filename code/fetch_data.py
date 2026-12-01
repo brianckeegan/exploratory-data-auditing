@@ -3,12 +3,13 @@
 Retrieve the quarterly U.S. House Statement of Disbursements source files.
 
 The raw files (~1.2 GB) are intentionally NOT committed to the repository (see
-.gitignore); `cleaning.ipynb` reads them from `data/` and writes the cleaned
+.gitignore); `cleaning.ipynb` reads them from `data/disbursements/` and writes the cleaned
 product `data/all_disbursements.csv`. A small tracked index,
 `data/SOURCE_MANIFEST.csv`, records the files (size, SHA-256) the pinned
 numbers were produced from. This script is the reproducibility bridge: it
 documents the sources, downloads every quarter `cleaning.ipynb` expects into
-`data/`, and (re)writes the manifest.
+`data/disbursements/`, and (re)writes the manifest. Files that older versions
+of this script left directly in `data/` are still recognized (not re-downloaded).
 
 Sources (as of December 2026)
     2010Q1-2022Q4  The per-quarter "detail" CSVs that carry BIOGUIDE_ID. house.gov
@@ -20,7 +21,7 @@ Sources (as of December 2026)
                    https://www.house.gov/the-house-explained/open-government/statement-of-disbursements
                    https://www.house.gov/the-house-explained/open-government/statement-of-disbursements/archive
 
-Local filename convention (what cleaning.ipynb globs)
+Local filename convention (what cleaning.ipynb globs in data/disbursements/)
     YYYYQ#-house-disburse-detail.csv        2010Q1-2022Q4 (mirror)
     YYYYQ#-house-disburse-detail only.csv   2023Q1 onward (house.gov grid)
     (2025Q1-Q2 were also once issued as `details only.xlsx`; either form works.)
@@ -32,6 +33,8 @@ so the quarter is parsed from the file's *basename* (the publish directory's
 year can differ from the data year: Oct-Dec 2025 was published in 2026-02/).
 
 Usage
+    cleaning.ipynb calls download(end=END_QUARTER) and verify(end=END_QUARTER)
+    in its Retrieval section, so running that notebook is enough. From a shell:
     python code/fetch_data.py                 # download every expected quarter
     python code/fetch_data.py --discover      # also pull grid quarters newer than PINNED_END
     python code/fetch_data.py --verify        # only report presence
@@ -50,6 +53,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
+RAW_DIR = DATA_DIR / "disbursements"          # where cleaning.ipynb looks first
 MANIFEST = DATA_DIR / "SOURCE_MANIFEST.csv"
 
 # Last quarter pinned in cleaning.ipynb (its END_QUARTER). Keep the two in sync.
@@ -112,6 +116,12 @@ def quarter_from_filename(href: str) -> str | None:
 
 
 # ── Network helpers ─────────────────────────────────────────────────────────
+def _raw_files(pattern: str = "*-house-disburse-detail*") -> list[Path]:
+    """Raw source files on disk: data/disbursements/ first, then legacy data/."""
+    return [p for folder in (RAW_DIR, DATA_DIR) if folder.is_dir()
+            for p in sorted(folder.glob(pattern)) if p.suffix in (".csv", ".xlsx")]
+
+
 def _get(url: str, timeout: int = 180) -> tuple[bytes, str]:
     """GET a URL; return (body, content-type)."""
     req = urllib.request.Request(url, headers=UA)
@@ -155,15 +165,33 @@ def _download(url: str, dest: Path) -> bool:
 
 
 # ── Commands ────────────────────────────────────────────────────────────────
-def download(include_newer: bool) -> list[str]:
-    """Fetch every missing expected file (plus newer grid quarters if asked)."""
-    DATA_DIR.mkdir(exist_ok=True)
-    grid = discover_grid()
-    print(f"house.gov: {len(grid)} grid detail quarters "
-          f"({min(grid) if grid else '-'}..{max(grid) if grid else '-'})")
+def _have_quarters() -> set[str]:
+    """`YYYYQn` keys with a raw file on disk (data/disbursements/ or legacy data/)."""
+    return {m.group(1) for p in _raw_files()
+            if (m := re.match(r"(\d{4}Q\d)-house-disburse-detail", p.name))}
+
+
+def download(include_newer: bool = False, end: str = PINNED_END) -> list[str]:
+    """Fetch every missing file for FIRST_QUARTER..`end` (plus newer grid quarters
+    if `include_newer`). Idempotent: files already on disk are never re-fetched,
+    and when nothing is missing no network request is made at all, so a fully
+    populated data/disbursements/ runs offline. Returns the filenames added.
+    """
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    missing = [q for q in quarters(FIRST_QUARTER, end) if q not in _have_quarters()]
+    if not missing and not include_newer:
+        print(f"all {len(quarters(FIRST_QUARTER, end))} quarters "
+              f"{FIRST_QUARTER}..{end} already on disk; nothing to download")
+        return []
+    # Only scrape house.gov when a grid-era quarter is needed.
+    needs_grid = include_newer or any(q >= FIRST_GRID_QUARTER for q in missing)
+    grid = discover_grid() if needs_grid else {}
+    if needs_grid:
+        print(f"house.gov: {len(grid)} grid detail quarters "
+              f"({min(grid) if grid else '-'}..{max(grid) if grid else '-'})")
 
     targets: dict[str, str] = {}
-    for quarter in quarters(FIRST_QUARTER, PINNED_END):
+    for quarter in missing:
         if quarter < FIRST_GRID_QUARTER:
             targets[quarter] = MIRROR_URL.format(name=local_name(quarter))
         elif quarter in grid:
@@ -171,14 +199,16 @@ def download(include_newer: bool) -> list[str]:
         else:
             print(f"  !! {quarter}: no grid detail file found on house.gov")
     if include_newer:
-        targets.update({q: u for q, u in grid.items() if q > PINNED_END})
+        targets.update({q: u for q, u in grid.items() if q > end})
 
     added: list[str] = []
-    # One file per quarter; skip anything already on disk (including the legacy
-    # 2025Q1-Q2 XLSX, which cleaning.ipynb accepts in place of the CSV).
+    # One file per quarter; skip anything already on disk in data/disbursements/
+    # or legacy data/ (including the 2025Q1-Q2 XLSX, which cleaning.ipynb accepts
+    # in place of the CSV).
     for quarter, url in sorted(targets.items()):
-        dest = DATA_DIR / local_name(quarter)
-        if dest.exists() or list(DATA_DIR.glob(f"{quarter}-house-disburse-detail*.xlsx")):
+        dest = RAW_DIR / local_name(quarter)
+        if any(p.name == dest.name or p.suffix == ".xlsx"
+               for p in _raw_files(f"{quarter}-house-disburse-detail*")):
             continue
         print(f"downloading {dest.name}")
         if _download(url, dest):
@@ -187,7 +217,9 @@ def download(include_newer: bool) -> list[str]:
 
 
 def write_manifest() -> None:
-    """Index every source file in data/ (filename, size, SHA-256).
+    """Index every raw source file (filename, size, SHA-256).
+
+    Scans data/disbursements/ and legacy data/; rows are keyed by filename.
 
     Rows for files no longer on disk are kept, so the manifest stays a record
     of what the pinned numbers were produced from.
@@ -198,9 +230,7 @@ def write_manifest() -> None:
         with open(MANIFEST, newline="") as fh:
             for r in csv.DictReader(fh):
                 rows[r["filename"]] = (r["filename"], int(r["size_bytes"]), r["sha256"])
-    for p in sorted(DATA_DIR.glob("*-house-disburse-detail*")):
-        if p.suffix not in (".csv", ".xlsx"):
-            continue
+    for p in reversed(_raw_files()):      # data/disbursements/ wins on a name clash
         h = hashlib.sha256()
         with open(p, "rb") as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
@@ -210,20 +240,18 @@ def write_manifest() -> None:
         w = csv.writer(fh)
         w.writerow(["filename", "size_bytes", "sha256"])
         w.writerows(rows[k] for k in sorted(rows))
-    print(f"wrote {MANIFEST} ({len(rows)} source files indexed)")
+    print(f"wrote {MANIFEST.relative_to(ROOT)} ({len(rows)} source files indexed)")
 
 
-def verify() -> bool:
+def verify(end: str = PINNED_END) -> bool:
     """Report which expected quarters are present and which newer ones exist."""
-    DATA_DIR.mkdir(exist_ok=True)
-    have = {m.group(1) for p in DATA_DIR.iterdir()
-            if (m := re.match(r"(\d{4}Q\d)-house-disburse-detail", p.name))}
-    expected = quarters(FIRST_QUARTER, PINNED_END)
+    have = _have_quarters()
+    expected = quarters(FIRST_QUARTER, end)
     missing = [q for q in expected if q not in have]
-    newer = sorted(q for q in have if q > PINNED_END)
-    print(f"data dir : {DATA_DIR}")
+    newer = sorted(q for q in have if q > end)
+    print(f"raw dir  : {RAW_DIR.relative_to(ROOT)}")
     print(f"pinned   : {len(expected) - len(missing)}/{len(expected)} quarters present "
-          f"({FIRST_QUARTER}..{PINNED_END})")
+          f"({FIRST_QUARTER}..{end})")
     if missing:
         print(f"missing  : {missing}")
     if newer:

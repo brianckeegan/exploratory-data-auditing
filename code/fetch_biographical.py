@@ -54,7 +54,7 @@ def _write(df: pd.DataFrame, name: str) -> None:
     DATA_DIR.mkdir(exist_ok=True)
     out = DATA_DIR / name
     df.to_csv(out, index=False, encoding="utf8")
-    print(f"wrote {out}  ({len(df):,} rows)")
+    print(f"wrote {out.relative_to(ROOT)}  ({len(df):,} rows)")
 
 
 def fetch_legislators(force: bool) -> None:
@@ -67,7 +67,7 @@ def fetch_legislators(force: bool) -> None:
     hist = pd.read_csv(LEG_HIST, dtype=str)
     curr = pd.read_csv(LEG_CURR, dtype=str)
     hist.to_csv(hist_path, index=False, encoding="utf8")
-    print(f"wrote {hist_path}  ({len(hist):,} rows)")
+    print(f"wrote {hist_path.relative_to(ROOT)}  ({len(hist):,} rows)")
 
     # Build the propublica_members.csv schema analysis.ipynb expects
     # (columns: id, gender, party, first_name, last_name) from the canonical,
@@ -88,9 +88,9 @@ def fetch_census(force: bool) -> None:
     DATA_DIR.mkdir(exist_ok=True)
     pd.read_csv(CENSUS_STATE, sep="|", dtype=str).to_csv(
         s_path, sep="|", index=False)
-    print(f"wrote {s_path}")
+    print(f"wrote {s_path.relative_to(ROOT)}")
     pd.read_csv(CENSUS_CENPOP, dtype=str).to_csv(c_path, index=False)
-    print(f"wrote {c_path}")
+    print(f"wrote {c_path.relative_to(ROOT)}")
 
 
 def fetch_member_data(force: bool) -> None:
@@ -139,7 +139,7 @@ def fetch_member_data(force: bool) -> None:
             return
     md = pd.concat(frames, names=["year"]).reset_index(0)
     md.to_csv(out, index=False, encoding="utf8")
-    print(f"wrote {out}  ({len(md):,} rows)")
+    print(f"wrote {out.relative_to(ROOT)}  ({len(md):,} rows)")
 
 
 def main() -> int:
