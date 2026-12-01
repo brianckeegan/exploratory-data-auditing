@@ -8,7 +8,7 @@ name: Fetch new Statement of Disbursements data
 #
 # The raw CSVs are intentionally NOT committed (see .gitignore / Decision 2);
 # `data/SOURCE_MANIFEST.csv` is the small, diff-reviewable archive index that
-# IS tracked. Regenerating the pinned Git-LFS artifact `all_disbursements.csv`
+# IS tracked. Re-pinning cleaning.ipynb (END_QUARTER + headline numbers)
 # is a deliberate, human-reviewed step (it changes the reproducibility pins in
 # cleaning.ipynb), so this workflow opens a PR with a checklist rather than
 # silently rewriting the cleaned data on the default branch.
@@ -48,7 +48,7 @@ jobs:
       - name: Discover and download new disbursement files
         id: fetch
         run: |
-          python scripts/fetch_data.py --discover | tee fetch.log
+          python code/fetch_data.py --discover | tee fetch.log
           echo "added<<EOF" >> "$GITHUB_OUTPUT"
           grep -E '^added [0-9]+ file' fetch.log || echo "no new files"
           echo "EOF" >> "$GITHUB_OUTPUT"
@@ -88,8 +88,9 @@ jobs:
 
             **Maintainer checklist** (only if new quarters appeared)
             - [ ] Download the workflow artifact into `data/`
-            - [ ] Add the new quarter(s) to `EXPECTED_QUARTERS` in `cleaning.ipynb`
+            - [ ] Bump `END_QUARTER` in `cleaning.ipynb` and `PINNED_END` in `code/fetch_data.py`
             - [ ] `Restart & Run All` `cleaning.ipynb`; update the pinned
                   headline-numbers cell with the new totals (documented reason)
-            - [ ] Re-run `analysis.ipynb`; sanity-check the new period
-            - [ ] Commit the regenerated `all_disbursements.csv` (Git LFS)
+            - [ ] Re-run `analysis_v4.ipynb` (its window follows the cleaned data); sanity-check the new period
+            - [ ] If new members were seated, rebuild `data/lookups/house_legislators.csv` (see `data/lookups/README.md`)
+            - [ ] Commit the regenerated `data/bioguide_corrections.csv`

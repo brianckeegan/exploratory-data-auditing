@@ -211,14 +211,17 @@ __marimo__/
 # ----------------------------------------------------------------------------
 # Exploratory Data Auditing project
 # ----------------------------------------------------------------------------
-# Raw House Statement of Disbursements source files (~1 GB) are NOT committed.
-# Retrieve them with `python scripts/fetch_data.py`. Only the cleaned product
-# `all_disbursements.csv` (Git LFS, at repo root) and the small tracked archive
-# index `data/SOURCE_MANIFEST.csv` are versioned.
+# Raw House Statement of Disbursements source files (~1.2 GB) are NOT committed.
+# Retrieve them with `python code/fetch_data.py`. Versioned under data/: the
+# archive index, the member-matcher lookups, and the BIOGUIDE_ID correction log
+# that cleaning.ipynb writes.
 /data/*
 !/data/SOURCE_MANIFEST.csv
+!/data/lookups/
+!/data/bioguide_corrections.csv
 
-# Biographical / reference inputs produced by scripts/fetch_biographical.py
+# Biographical / reference inputs produced by code/fetch_biographical.py
+# (now written to data/ and covered above; root-level copies from older runs)
 /propublica_members.csv
 /legislators-historical.csv
 /census_state.txt
