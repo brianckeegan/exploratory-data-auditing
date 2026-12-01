@@ -17,7 +17,7 @@ and obtain the same numbers the article reports.
 
 ```
 exploratory-data-auditing/
-├── cleaning.ipynb              schema normalization + validation + BIOGUIDE_ID recovery
+├── cleaning.ipynb              retrieval + schema normalization + validation + BIOGUIDE_ID recovery
 │                               → writes data/all_disbursements.csv
 ├── analysis_v4.ipynb           anomaly analysis (consumes the cleaned data)
 ├── code/
@@ -29,7 +29,7 @@ exploratory-data-auditing/
 │   ├── SOURCE_MANIFEST.csv     tracked index: filename, size, sha256
 │   ├── lookups/                tracked: House roster + manual overrides for the matcher
 │   ├── bioguide_corrections.csv  tracked: source BIOGUIDE_IDs the matcher corrected
-│   ├── YYYYQ#-house-disburse-detail[ only].csv   raw quarterly files (gitignored, ~1.2 GB)
+│   ├── disbursements/          raw quarterly files YYYYQ#-house-disburse-detail[ only].csv (gitignored, ~1.2 GB)
 │   ├── all_disbursements.csv   cleaned product (gitignored, ~1.3 GB)
 │   ├── propublica_members.csv  member id → gender / party / name / state
 │   ├── legislators-historical.csv  congress-legislators historical roster
@@ -49,7 +49,7 @@ exploratory-data-auditing/
 The data pipeline is strictly one-directional:
 
 ```
-data/*-house-disburse-detail*.csv  ──cleaning.ipynb──▶  data/all_disbursements.csv  ──analysis_v4.ipynb──▶  images/ + GEXF
+data/disbursements/*.csv  ──cleaning.ipynb──▶  data/all_disbursements.csv  ──analysis_v4.ipynb──▶  images/ + GEXF
      (67 raw files, 2010Q1–2026Q3)    normalize+validate      (19-col contract)             anomaly tests
 ```
 
@@ -62,9 +62,11 @@ every analysis without edits.
 
 ## Notebooks
 
-### `cleaning.ipynb` — schema normalization & validation
+### `cleaning.ipynb` — retrieval, schema normalization & validation
 
-Reads every quarterly file under `data/`, normalizes four historical schema
+Retrieves whatever raw and enrichment files are missing (by calling
+`code/fetch_data.py` and `code/fetch_biographical.py`), then reads every
+quarterly file under `data/disbursements/`, normalizes four historical schema
 eras plus two single-quarter transitional schemas into one common 19-column
 schema, recovers `BIOGUIDE_ID` for every quarter, validates the result, and
 writes `data/all_disbursements.csv`. Section by section:
@@ -72,9 +74,10 @@ writes `data/all_disbursements.csv`. Section by section:
 | Section | What it does |
 |---|---|
 | **Title** | Provenance, scope, pinned-numbers contract. |
-| **Imports** | Single imports cell (incl. `code/member_matcher.py`); no plotting, no network I/O. |
-| **Configuration & provenance** | `DATA_DIR`, `END_QUARTER` (2026Q3), `EXPECTED_QUARTERS` (63), `EXCLUDED_QUARTERS` (2010), `schema_era()` dispatch, the schema-era reference table. |
-| **File discovery** | Globs `data/`, parses the `YYYYQ#` key, asserts every expected quarter is present; quarters after `END_QUARTER` are reported and skipped. |
+| **Imports** | Single imports cell (incl. the `code/` modules `fetch_data`, `fetch_biographical`, `member_matcher`); no plotting. |
+| **Configuration & provenance** | `DATA_DIR`/`RAW_DIR`, `END_QUARTER` (2026Q3), the retrieval switches (`FETCH_RAW`, `FETCH_ENRICHMENT`, `FETCH_WAYBACK`, `REFRESH_ENRICHMENT`), `EXPECTED_QUARTERS` (63), `EXCLUDED_QUARTERS` (2010), `schema_era()` dispatch, the schema-era reference table. |
+| **Retrieval** | `fetch_data.download(end=END_QUARTER)` fetches missing raw quarters into `data/disbursements/` (ProPublica mirror through 2022, house.gov grid from 2023) and `verify` asserts they are all present; `fetch_biographical` fetches missing `analysis_v4.ipynb` inputs into `data/`. Idempotent: with everything on disk it makes no network requests. The tracked manifest is not rewritten here. |
+| **File discovery** | Globs `data/disbursements/` (and, for files left by older fetches, `data/`), parses the `YYYYQ#` key, picks one file per quarter (the grid `detail only` file from 2023, the archived `detail` file before; CSV over XLSX), asserts every expected quarter is present; quarters after `END_QUARTER` are reported and skipped. |
 | **Common-schema contract** | `ADAPTER_COLUMNS` (15) / `COMMON_COLUMNS` (19); `validate_schema()` on every adapter and the final frame; `SCHEMA_E_SOURCE_COLUMNS`, the 18-column House grid header every 2023+ file must carry. |
 | **Raw read helper & parsers** | `read_raw` (latin1/xlsx, header-whitespace strip, unnamed-column drop), `_to_amount`, `_to_dt` (explicit formats only, incl. four-digit-year `dd-Mon-yyyy`; out-of-window years such as 2026Q2's `14-MAR-0026` typos become null), `_to_txn_date` (reconstructs the year-less `MM-DD`/`DD-Mon` dates of 2011–2016), `_drop_total_rows`. |
 | **Per-schema adapters A–E** | One adapter per era; every domain-knowledge fix preserved as an explicit, commented, **asserted** step (Schema-1 no-totals proof; the 2017Q2 three-column positional shift; the 2018Q2 mini-schema; the 2022Q4 overhaul; the 2023–2026 grid with its source-header contract). |
@@ -154,8 +157,11 @@ re-check quoted figures and named members against the printed outputs.
 
 ### `code/fetch_data.py`
 
-Retrieves the raw quarterly SoD files (the ~1.2 GB that is *not* committed)
-into `data/`, and maintains the tracked archive index.
+Called by `cleaning.ipynb`'s Retrieval section (`download(end=...)`,
+`verify(end=...)`) and usable from the shell. Retrieves the raw quarterly SoD files (the ~1.2 GB that is *not* committed)
+into `data/disbursements/`, and maintains the tracked archive index. Files
+left directly in `data/` by earlier versions are recognized and not
+re-downloaded.
 
 - *(default)* download every quarter `cleaning.ipynb` expects (through
   `PINNED_END`, kept equal to the notebook's `END_QUARTER`): 2010Q1–2022Q4 from
@@ -177,8 +183,9 @@ into `data/`, and maintains the tracked archive index.
 
 ### `code/fetch_biographical.py`
 
+Called by `cleaning.ipynb`'s Retrieval section and usable from the shell.
 Produces the enrichment / reference inputs that `analysis_v4.ipynb` reads
-from `data/`, so the notebook is reproducible offline:
+from `data/`, so that notebook is reproducible offline:
 
 - `data/propublica_members.csv` — member `bioguide_id → gender / party / name /
   state`, built from the canonical, still-maintained
@@ -228,7 +235,7 @@ re-exported without `BIOGUIDE_ID`) and PDF volumes. The per-quarter CSVs
 that carry `BIOGUIDE_ID` (2010–2022) are taken from the ProPublica
 [House Office Expenditures](https://projects.propublica.org/represent/expenditures)
 mirror (`https://projects.propublica.org/congress/assets/staffers/`). Files are
-stored locally as `YYYYQ#-house-disburse-detail.csv` (2010–2022) and
+stored locally in `data/disbursements/` as `YYYYQ#-house-disburse-detail.csv` (2010–2022) and
 `YYYYQ#-house-disburse-detail only.csv` (2023 onward; 2025Q1–Q2 were once also
 issued as `details only.xlsx`, which the notebook still accepts). See
 `data/SOURCE_MANIFEST.csv` for exact sizes and SHA-256 checksums of the files
@@ -361,11 +368,13 @@ but not pinned, because they depend on which export of a quarter is on disk.
 ```bash
 pip install -r requirements.txt
 
-python code/fetch_data.py             # raw files -> data/  (~1.2 GB)
-python code/fetch_biographical.py     # enrichment inputs -> data/
-
+# Retrieves raw files (~1.2 GB) + enrichment inputs, then cleans and validates.
 jupyter nbconvert --to notebook --execute --inplace cleaning.ipynb
 jupyter nbconvert --to notebook --execute --inplace analysis_v4.ipynb
 ```
+
+The fetch scripts also run on their own (`python code/fetch_data.py`,
+`python code/fetch_biographical.py`); `python code/fetch_data.py --manifest`
+refreshes `data/SOURCE_MANIFEST.csv` when re-pinning.
 
 Released under an [MIT License](LICENSE).

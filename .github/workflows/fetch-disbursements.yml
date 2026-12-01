@@ -59,8 +59,8 @@ jobs:
         with:
           name: disbursements-raw-${{ github.run_id }}
           path: |
-            data/*.csv
-            data/*.xlsx
+            data/disbursements/*.csv
+            data/disbursements/*.xlsx
           if-no-files-found: ignore
           retention-days: 90
 
@@ -87,7 +87,7 @@ jobs:
             ```
 
             **Maintainer checklist** (only if new quarters appeared)
-            - [ ] Download the workflow artifact into `data/`
+            - [ ] Download the workflow artifact into `data/disbursements/`
             - [ ] Bump `END_QUARTER` in `cleaning.ipynb` and `PINNED_END` in `code/fetch_data.py`
             - [ ] `Restart & Run All` `cleaning.ipynb`; update the pinned
                   headline-numbers cell with the new totals (documented reason)
