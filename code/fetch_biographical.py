@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Retrieve the biographical / reference inputs that `analysis.ipynb` enriches the
+Retrieve the biographical / reference inputs that `analysis_v4.ipynb` enriches the
 cleaned disbursements with. Per the project's notebook discipline these network
-pulls live in a script, not in the notebook, so `analysis.ipynb` runs from
+pulls live in a script, not in the notebook, so `analysis_v4.ipynb` runs from
 local cached files and stays reproducible offline.
 
 Outputs (written to data/, where cleaning.ipynb and analysis_v4.ipynb read
@@ -69,7 +69,7 @@ def fetch_legislators(force: bool) -> None:
     hist.to_csv(hist_path, index=False, encoding="utf8")
     print(f"wrote {hist_path.relative_to(ROOT)}  ({len(hist):,} rows)")
 
-    # Build the propublica_members.csv schema analysis.ipynb expects
+    # Build the propublica_members.csv schema analysis_v4.ipynb expects
     # (columns: id, gender, party, first_name, last_name) from the canonical,
     # still-maintained congress-legislators roster instead of the retired API.
     both = pd.concat([curr, hist], ignore_index=True)
@@ -119,7 +119,7 @@ def fetch_member_data(force: bool) -> None:
     if not frames:
         # archive.org unreachable: fall back to the LIVE House Clerk snapshot
         # so a valid (current-Congress) member_data file still exists. Office
-        # building/room are stable enough that this keeps analysis.ipynb
+        # building/room are stable enough that this keeps analysis_v4.ipynb
         # runnable; re-run with archive.org reachable for full 2015-2023 history.
         import io
         import re
@@ -131,7 +131,8 @@ def fetch_member_data(force: bool) -> None:
                              xpath="./members/*/member-info", parser="lxml")
             cnum = re.search(r"<congress-num>(\d+)", text)
             df["congress-num"] = cnum.group(1) if cnum else ""
-            frames[2000 + int(df["congress-num"].iloc[0]) - 107] = df
+            # The Nth Congress convenes in January of 1789 + 2 * (N - 1).
+            frames[1789 + 2 * (int(df["congress-num"].iloc[0]) - 1)] = df
             print("member_data: archive.org unreachable; used live "
                   "clerk.house.gov snapshot (current Congress only)")
         except Exception as exc:  # noqa: BLE001
