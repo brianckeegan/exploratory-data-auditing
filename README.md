@@ -37,7 +37,7 @@ exploratory-data-auditing/
 │   ├── census_cenpop2020.csv   Census 2020 centers of population
 │   ├── member_data_2015_2023.csv  House Clerk office building/room
 │   ├── personnel_bp.gexf       bipartite member↔payee personnel network
-│   └── personnel_proj.gexf     member-projection of the personnel network
+│   └── personnel_proj.gexf     staff-to-staff projection of the personnel network
 ├── images/                     figures produced by analysis_v4.ipynb
 ├── .github/workflows/
 │   └── fetch-disbursements.yml annual (Jan 6) data-refresh automation
@@ -199,7 +199,8 @@ from `data/`, so that notebook is reproducible offline:
   [centers of population](https://www.census.gov/geographies/reference-files/time-series/geo/centers-population.html).
 - `data/member_data_2015_2023.csv` — House Clerk `MemberData.xml` office
   building/room via the Wayback Machine, with a **live clerk.house.gov
-  fallback** so a valid file always exists.
+  fallback** (current Congress only) so a valid file always exists. No
+  figure uses it yet.
 
 Flags: `--force` (re-fetch), `--skip-wayback` (skip the slow archive.org pull).
 
